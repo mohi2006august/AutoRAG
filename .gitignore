@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# AutoRAG run state: cache, trial DB, sealed holdout, reports, fine-tuned models
+.autorag/
+*.duckdb
+*.duckdb.wal
+optuna.db
+
+# Secrets only come from the environment
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

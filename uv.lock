@@ -288,6 +288,7 @@ st = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "anthropic" },
     { name = "optuna-dashboard" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -318,6 +319,7 @@ provides-extras = ["st", "lancedb", "qdrant", "pgvector", "anthropic", "postgres
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "anthropic", specifier = ">=0.40" },
     { name = "optuna-dashboard", specifier = ">=0.16" },
     { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-cov", specifier = ">=5.0" },

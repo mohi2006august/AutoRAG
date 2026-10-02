@@ -142,40 +142,55 @@ HASH_MODELS: dict[str, HashEmbedder] = {
 
 @dataclass(frozen=True)
 class AdapterEmbedder:
-    """A hash embedder with a learned linear map on top: e = normalise(h(x) @ W).
+    """A hash embedder with a low-rank residual adapter (LoRA-style):
 
-    This is the offline fine-tuning target. W starts at the identity, so an
-    untrained adapter is exactly its base model.
+        e = normalise(h + (h @ down) @ up)
+
+    This is the offline fine-tuning target. `up` starts at zero, so an
+    untrained adapter is exactly its base model, and the rank keeps the
+    trainable parameters small (2 * dim * rank) relative to a full dim^2 map.
     """
 
     name: str
     base: HashEmbedder
-    weight: np.ndarray = field(repr=False)
+    down: np.ndarray = field(repr=False)
+    up: np.ndarray = field(repr=False)
 
     @property
     def dim(self) -> int:
-        return int(self.weight.shape[1])
+        return self.base.dim
+
+    @property
+    def rank(self) -> int:
+        return int(self.down.shape[1])
 
     @property
     def fingerprint(self) -> str:
         return stable_hash(
             {
-                "kind": "adapter",
+                "kind": "lora-adapter",
                 "base": self.base.fingerprint,
-                "weight": sha256_hex(np.ascontiguousarray(self.weight).tobytes()),
+                "down": sha256_hex(np.ascontiguousarray(self.down, dtype=np.float32).tobytes()),
+                "up": sha256_hex(np.ascontiguousarray(self.up, dtype=np.float32).tobytes()),
             }
         )
 
     def encode(self, texts: Sequence[str], kind: TextKind = "document") -> np.ndarray:
-        return l2_normalise(self.base.encode(texts, kind) @ self.weight)
+        h = self.base.encode(texts, kind)
+        return l2_normalise(h + (h @ self.down) @ self.up)
 
     def save(self, directory: Path) -> None:
-        np.savez_compressed(directory / "adapter.npz", weight=self.weight)
+        np.savez_compressed(directory / "adapter.npz", down=self.down, up=self.up)
 
     @classmethod
     def load(cls, name: str, base: HashEmbedder, directory: Path) -> AdapterEmbedder:
         with np.load(directory / "adapter.npz") as data:
-            return cls(name=name, base=base, weight=data["weight"].astype(np.float32))
+            return cls(
+                name=name,
+                base=base,
+                down=data["down"].astype(np.float32),
+                up=data["up"].astype(np.float32),
+            )
 
 
 # -- sentence-transformers embedders -------------------------------------------

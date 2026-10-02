@@ -49,54 +49,74 @@ def _stratum(group: Sequence[Question]) -> str:
     return Counter(q.stratum for q in group).most_common(1)[0][0]
 
 
+def _labels(question: Question) -> tuple[str, ...]:
+    """Every marginal a split should mirror, not just the fine-grained stratum."""
+    return (
+        "all",
+        f"source={question.source}",
+        f"type={question.qtype}",
+        f"difficulty={question.difficulty}",
+        f"stratum={question.stratum}",
+    )
+
+
+def _assign(
+    groups: Sequence[list[Question]], targets: dict[str, float], rng: random.Random
+) -> dict[str, list[list[Question]]]:
+    """Multi-label iterative stratification over whole groups.
+
+    Each group goes to the bin whose share of the group's labels is furthest
+    below target, averaged over the labels. Fine strata are tiny, so balancing
+    them alone lets the coarse marginals (e.g. human vs synthetic) drift; every
+    label counts equally here. Rare strata are placed first while every bin is
+    still flexible.
+    """
+    order = list(groups)
+    rng.shuffle(order)
+    rarity = Counter(_stratum(g) for g in order)
+    order.sort(key=lambda g: rarity[_stratum(g)])  # stable: keeps the shuffle within ties
+
+    totals: Counter[str] = Counter()
+    counts = {name: Counter() for name in targets}
+    assigned: dict[str, list[list[Question]]] = {name: [] for name in targets}
+    for group in order:
+        labels = Counter(label for q in group for label in _labels(q))
+        scores = {
+            name: (
+                sum(
+                    (target * (totals[label] + n) - counts[name][label]) / (totals[label] + n)
+                    for label, n in labels.items()
+                ),
+                target,
+            )
+            for name, target in targets.items()
+        }
+        chosen = max(targets, key=scores.__getitem__)
+        assigned[chosen].append(group)
+        for label, n in labels.items():
+            totals[label] += n
+            counts[chosen][label] += n
+    return assigned
+
+
 def make_splits(
     questions: Sequence[Question], fractions: SplitSpec, folds: int, seed: int
 ) -> Splits:
-    """Assign whole groups to splits, keeping every stratum close to the target fractions."""
+    """Assign whole groups to splits, keeping every marginal close to the target fractions."""
     if len({q.qid for q in questions}) != len(questions):
         raise ValueError("question ids must be unique")
     rng = random.Random(seed)
     targets = {"opt": fractions.opt, "cv": fractions.cv, "holdout": fractions.holdout}
+    assigned = _assign(list(_groups(questions).values()), targets, rng)
 
-    by_stratum: dict[str, list[list[Question]]] = defaultdict(list)
-    for group in _groups(questions).values():
-        by_stratum[_stratum(group)].append(group)
-
-    assigned: dict[str, list[list[Question]]] = {name: [] for name in SPLIT_NAMES}
-    global_counts = Counter({name: 0 for name in SPLIT_NAMES})
-    for stratum in sorted(by_stratum):
-        groups = by_stratum[stratum]
-        rng.shuffle(groups)
-        local = Counter({name: 0 for name in SPLIT_NAMES})
-        for group in groups:
-            local_total = sum(local.values()) + len(group)
-            global_total = sum(global_counts.values()) + len(group)
-
-            # Fill whichever split is furthest below its target, within the
-            # stratum first and across the whole set second. Ties go to the
-            # split with the larger target.
-            deficits = {
-                name: (
-                    targets[name] * local_total
-                    - local[name]
-                    + 0.5 * (targets[name] * global_total - global_counts[name]),
-                    targets[name],
-                )
-                for name in SPLIT_NAMES
-            }
-            chosen = max(SPLIT_NAMES, key=deficits.__getitem__)
-            assigned[chosen].append(group)
-            local[chosen] += len(group)
-            global_counts[chosen] += len(group)
-
-    # CV folds: deal groups round-robin by stratum so folds share the same mix.
-    cv_groups = sorted(assigned["cv"], key=lambda g: (_stratum(g), g[0].qid))
+    # CV folds get the same treatment with equal targets, so folds share the mix.
+    by_fold = _assign(assigned["cv"], {str(k): 1.0 / folds for k in range(folds)}, rng)
     cv: list[Question] = []
     fold_sizes = [0] * folds
-    for group in cv_groups:
-        fold = min(range(folds), key=lambda k: (fold_sizes[k], k))
-        fold_sizes[fold] += len(group)
-        cv.extend(q.model_copy(update={"fold": fold}) for q in group)
+    for fold in range(folds):
+        for group in by_fold[str(fold)]:
+            fold_sizes[fold] += len(group)
+            cv.extend(q.model_copy(update={"fold": fold}) for q in group)
 
     def flatten(name: str) -> tuple[Question, ...]:
         return tuple(sorted((q for g in assigned[name] for q in g), key=lambda q: q.qid))

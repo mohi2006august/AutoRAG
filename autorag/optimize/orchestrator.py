@@ -111,6 +111,7 @@ class _Materialised:
     titles: dict[str, str]
     embedder: embed_stage.Embedder | None = None
     dense: index_stage.VectorIndex | None = None
+    embed_key: str | None = None
     index_key: str | None = None
     bm25: retrieve_stage.BM25Index | None = None
     bm25_key: str | None = None
@@ -226,6 +227,7 @@ class TrialOrchestrator:
             mat.dense = self._model(
                 "index", indexed.key, lambda: index_stage.open_index(indexed.value, embedded.value)
             )
+            mat.embed_key = embedded.key
             mat.index_key = indexed.key
             mat.hits |= {"embed": embedded.hit, "index": indexed.hit}
 
@@ -443,6 +445,16 @@ class TrialOrchestrator:
             cost_usd=cost,
             model=gen.model,
         )
+
+    def artifact_keys(self, config: PipelineConfig) -> dict[str, str]:
+        """Cache keys of the corpus-level artifacts a config uses, for provenance."""
+        mat = self.materialise(self.resolve(config))
+        keys = {"chunk": mat.chunk_key}
+        for name in ("embed", "index", "bm25"):
+            key = getattr(mat, f"{name}_key")
+            if key:
+                keys[name] = key
+        return keys
 
     def chunk_text(self, config: PipelineConfig, chunk_id: str) -> str:
         """Text of a chunk under a config's chunking, for the failure explorer."""

@@ -216,9 +216,170 @@ def optimize(
         optimizer = Optimizer(ws, evalset.opt)
         callbacks = _finetune_callbacks(ws, optimizer)
         summary = optimizer.run(n_trials=trials, timeout=timeout, callbacks=callbacks)
+        _print_run(summary)
+        if summary.best_trial is not None:
+            from autorag.guard.selection import select
+
+            _print_selection(select(ws, optimizer.study(), evalset))
+        else:
+            console.print("[yellow]No feasible trial yet: nothing to select.[/yellow]")
     finally:
         ws.close()
-    _print_run(summary)
+
+
+def _load_study(ws):
+    import optuna
+
+    try:
+        return optuna.load_study(study_name=ws.study_name, storage=ws.storage_url)
+    except KeyError as exc:
+        raise _fail(f"no study {ws.study_name!r} yet; run `autorag optimize` first") from exc
+
+
+def _print_selection(selection) -> None:
+    table = Table(title=f"Top candidates on CV folds ({selection.metric})")
+    for column in ("trial", "opt", "cv", "gap (adj.)", "complexity", "config"):
+        table.add_column(column, overflow="fold")
+    if selection.baseline:
+        b = selection.baseline
+        table.add_row(
+            "baseline",
+            f"{b['opt']:.3f}",
+            f"{b['cv_mean']:.3f} ± {b['cv_se']:.3f}",
+            f"{b['gap']:+.3f}",
+            "",
+            b["describe"],
+        )
+    for c in selection.candidates:
+        marks = []
+        if c.trial == selection.winner:
+            marks.append("winner")
+        if c.trial == selection.best_cv and c.trial != selection.winner:
+            marks.append("best cv")
+        if c.trial == selection.fallback:
+            marks.append("fallback")
+        label = f"{c.trial}" + (f" ({', '.join(marks)})" if marks else "")
+        table.add_row(
+            label,
+            f"{c.opt_score:.3f}",
+            f"{c.cv_mean:.3f} ± {c.cv_se:.3f}",
+            f"{c.gap:+.3f} ({c.adjusted_gap:+.3f})",
+            f"{c.complexity:.2f}",
+            c.describe,
+        )
+    console.print(table)
+    if selection.nested:
+        n = selection.nested
+        console.print(
+            f"Nested CV: {n['mean']:.3f} ± {n['se']:.3f} "
+            f"(the search's best looks {n['optimism']:+.3f} better than the procedure delivers)"
+        )
+    if selection.gap_verdict != "pass":
+        console.print(
+            f"[yellow]Opt-vs-CV gap is {selection.gap_verdict}: the winner may be fitted to the opt split.[/yellow]"
+        )
+
+
+@app.command("select")
+def select_command(
+    config: ConfigOption = Path("pipeline.yaml"),
+    top_n: Annotated[int | None, typer.Option(help="Candidates to re-score on CV.")] = None,
+) -> None:
+    """Re-score the best trials on the CV folds and pick the winner (one-SE rule)."""
+    from autorag.guard.selection import GuardError, select
+
+    ws = _workspace(config)
+    try:
+        selection = select(ws, _load_study(ws), ws.evalset(), top_n)
+    except GuardError as exc:
+        raise _fail(str(exc)) from exc
+    finally:
+        ws.close()
+    _print_selection(selection)
+
+
+@app.command()
+def export(
+    config: ConfigOption = Path("pipeline.yaml"),
+    best: Annotated[bool, typer.Option("--best", help="Export the selected winner.")] = True,
+    release: Annotated[str | None, typer.Option(help="Release name (default: next vN).")] = None,
+    reason: Annotated[str, typer.Option(help="Recorded in the holdout audit log.")] = "release",
+    allow_unverified: Annotated[
+        bool, typer.Option(help="Export even if the holdout check fails.")
+    ] = False,
+) -> None:
+    """Check the winner once on the locked holdout and write a versioned export."""
+    from autorag.export import ExportError, export_release, next_release
+    from autorag.guard.holdout import HoldoutAccessError
+    from autorag.guard.selection import GuardError, load_selection, release_check, select
+
+    ws = _workspace(config)
+    try:
+        study = _load_study(ws)
+        evalset = ws.evalset()
+        selection = load_selection(study) or select(ws, study, evalset)
+        name = release or next_release(ws.exports_dir)
+        check = release_check(ws, study, evalset, selection, name, reason=reason)
+        path = export_release(
+            ws, selection, check, study.user_attrs.get("baseline"), allow_unverified
+        )
+    except (GuardError, ExportError, HoldoutAccessError) as exc:
+        raise _fail(str(exc)) from exc
+    finally:
+        ws.close()
+    _print_release(check)
+    console.print(f"Exported [bold]{path / 'pipeline.yaml'}[/bold]")
+
+
+def _print_release(check) -> None:
+    colour = {"verified": "green", "overfit_fallback": "yellow", "warn": "yellow"}.get(
+        check.status, "red"
+    )
+    table = Table(title=f"Release {check.release}: holdout check ({check.metric})")
+    for column in ("candidate", "opt", "cv", "holdout", "gap (adj.)", "verdict"):
+        table.add_column(column)
+    for name, r in check.results.items():
+        table.add_row(
+            name if name == "baseline" else f"{name} (trial {r['trial']})",
+            f"{r['opt']:.3f}",
+            f"{r['cv_mean']:.3f} ± {r['cv_se']:.3f}",
+            f"{r['holdout']:.3f} ± {r['holdout_se']:.3f} (n={r['n']})",
+            f"{r['gap']:+.3f} ({r['adjusted_gap']:+.3f})",
+            "reference" if name == "baseline" else r["verdict"],
+        )
+    console.print(table)
+    console.print(f"[{colour}]{check.status}[/{colour}]: {check.message}")
+
+
+@app.command()
+def query(
+    question: Annotated[str, typer.Argument(help="The question to answer.")],
+    config: ConfigOption = Path("pipeline.yaml"),
+    release: Annotated[str | None, typer.Option(help="Exported release (default: latest).")] = None,
+) -> None:
+    """Answer a question with an exported pipeline."""
+    from autorag.export import ExportError, load_release
+
+    ws = _workspace(config)
+    try:
+        releases = sorted(
+            (p for p in ws.exports_dir.glob("v*") if p.is_dir()),
+            key=lambda p: int(p.name[1:]) if p.name[1:].isdigit() else 0,
+        )
+        chosen = ws.exports_dir / release if release else (releases[-1] if releases else None)
+        if chosen is None or not chosen.exists():
+            raise _fail("no exported release; run `autorag export --best` first")
+        try:
+            pipeline, document = load_release(chosen)
+        except ExportError as exc:
+            raise _fail(str(exc)) from exc
+        answer = ws.orchestrator.answer(pipeline, question)
+    finally:
+        ws.close()
+    console.print(f"[bold]{answer.answer}[/bold]")
+    console.print(
+        f"[dim]{document['release']} · {answer.latency_ms:.0f} ms · sources: {', '.join(answer.context)}[/dim]"
+    )
 
 
 def _finetune_callbacks(ws, optimizer) -> list:

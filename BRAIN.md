@@ -129,8 +129,16 @@ Large Language Models: transformer networks trained on large text corpora to pre
 
 | Date | Decision | Reason |
 |---|---|---|
-| YYYY-MM-DD | One-standard-error rule | Prefers simpler configs that generalise. |
-| YYYY-MM-DD | Locked holdout | Prevents silent overfitting through repeated peeking. |
+| 2026-09-30 | Offline-first backends: hash embedders, BM25, a lexical re-ranker, an extractive generator, and lexical + semantic judges. Real models (sentence-transformers, Claude) are optional extras. | The whole optimiser, its tests and CI run with no GPU, downloads or API key. Real models plug into the same stage protocols. |
+| 2026-09-30 | Evidence is stored as character spans, not chunk ids. | Relevance must survive every chunking a trial proposes; a chunk counts as relevant if it covers at least half of a span. |
+| 2026-09-30 | Content-addressed cache: SQLite for small artifacts, files for large ones; per-question artifacts cached individually. | Hyperband promotion (50 → 150 questions) only computes the new questions, and late-stage changes reuse everything upstream. |
+| 2026-10-01 | Retrieval is cached at `candidate_depth` and sliced to `top_k` afterwards. | Changing `top_k` alone is then a cache hit, which lifts the cache hit rate across trials. |
+| 2026-10-02 | One-standard-error rule | Prefers simpler configs that generalise. |
+| 2026-10-02 | Locked holdout: one audited access per release, with the candidates (winner, simpler fallback, baseline) declared up front. | Prevents silent overfitting through repeated peeking; the fallback swap needs no second look. |
+| 2026-10-02 | Gaps are reported raw and baseline-adjusted; verdicts use the adjusted gap. | On the example, the untuned baseline scored 0.17 lower on CV than on opt from split difficulty alone. A raw gap would have blamed the search for that. |
+| 2026-10-02 | Multi-label iterative stratification for splits (source, type, difficulty and stratum together). | Balancing only the 18 fine strata left 36% human questions in opt against 48% in CV. All marginals now land within about 3 points. |
+| 2026-10-02 | Bulk-insert per-question results into DuckDB as one JSON parameter. | Row-wise binding probed for pandas on every value: 4.0 s → 0.36 s per trial. |
+| 2026-10-02 | Optuna 5 `Trial.set_constraint` instead of `constraints_func`. | `constraints_func` is deprecated in Optuna 5; constraints are set once, at the trial's final rung. |
 
 ## 8. Scratchpad
 

@@ -94,9 +94,11 @@ def test_hash_embedder_ranks_related_text_higher():
 
 def test_identity_adapter_matches_its_base():
     base = embed.HASH_MODELS["hash-256"]
-    adapter = embed.AdapterEmbedder("ft:hash-256@v0001", base, np.eye(256, dtype=np.float32))
+    rng = np.random.default_rng(0)
+    down = rng.normal(size=(256, 8)).astype(np.float32)
+    adapter = embed.AdapterEmbedder("ft:hash-256@v0001", base, down, np.zeros((8, 256), np.float32))
     np.testing.assert_allclose(adapter.encode(["abc def"]), base.encode(["abc def"]), atol=1e-6)
-    assert adapter.fingerprint != base.fingerprint
+    assert adapter.fingerprint != base.fingerprint and adapter.rank == 8
 
 
 def test_unknown_embedder_is_a_clear_error():

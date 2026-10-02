@@ -446,6 +446,15 @@ class TrialOrchestrator:
             model=gen.model,
         )
 
+    def ranked_chunks(
+        self, config: PipelineConfig, query: str
+    ) -> tuple[tuple[Chunk, ...], ChunkLocator, list[int], list[int]]:
+        """(chunks, locator, first-stage ids, re-ranked ids) for one query, via the cache."""
+        resolved = self.resolve(config)
+        mat = self.materialise(resolved)
+        candidates, ranked, _, _, _ = self._context_for(resolved, mat, query)
+        return mat.chunks, mat.locator, candidates, ranked
+
     def artifact_keys(self, config: PipelineConfig) -> dict[str, str]:
         """Cache keys of the corpus-level artifacts a config uses, for provenance."""
         mat = self.materialise(self.resolve(config))

@@ -1,0 +1,75 @@
+# AutoRAG example: optimise a RAG pipeline over the TideDB docs.
+# Runs fully offline (hash embedders, BM25, lexical re-ranker, extractive
+# generator, lexical + semantic judges). See pipeline.claude.yaml for the same
+# search with real embedding models and Claude.
+#
+#   uv run autorag optimize --config examples/pipeline.yaml
+
+corpus: corpus
+workdir: .autorag
+
+evalset:
+  n: 150
+  human: seeds.jsonl          # 60 hand-written questions, 10 of them multi-hop
+  synthetic_fraction: 0.6
+  mix: {factoid: 0.4, paraphrase: 0.35, multi_hop: 0.25}
+  splits: {opt: 0.5, cv: 0.3, holdout: 0.2}
+  folds: 5
+
+optimizer:
+  sampler: tpe
+  trials: 60
+  fidelity: {min_questions: 50, eta: 3}
+  rotate_every: 20
+
+guard:
+  max_gap: 0.02
+  top_n: 5
+  complexity_penalty: 0.0
+
+finetune:
+  every_n_trials: 20          # mine hard negatives from failures and fine-tune
+  reranker_base: lexical
+
+judges: [lexical, semantic]
+
+pricing:
+  # A notional price for the offline generator so the cost constraint and the
+  # context budget genuinely trade off (FR-07). Drop it when using Claude.
+  extractive: {input_per_mtok: 1.0, output_per_mtok: 5.0}
+
+# A sensible hand-tuned config to beat.
+baseline:
+  chunk: {strategy: fixed, size_tokens: 256, overlap: 0.1}
+  embed: {model: hash-1024}
+  retrieve: {mode: dense, top_k: 20}
+  rerank: {model: none, keep: 5}
+  pack: {order: score, budget_tokens: 2000}
+
+stages:
+  chunk:
+    strategy: {choice: [fixed, sentence_window, heading]}
+    size_tokens: {int: [32, 512], log: true}
+    overlap: {float: [0.0, 0.3]}
+  embed:
+    model: {choice: [hash-256, hash-1024, hash-4096, "ft:hash-4096@latest"]}
+  retrieve:
+    mode: {choice: [dense, bm25, hybrid]}
+    hybrid_alpha: {float: [0.2, 0.8], when: "mode == 'hybrid'"}
+    fusion: {choice: [weighted, rrf], when: "mode == 'hybrid'"}
+    top_k: {int: [5, 60]}
+  rerank:
+    model: {choice: [none, lexical, "ft:reranker@latest"]}
+    keep: {int: [1, 8]}
+  pack:
+    order: {choice: [score, edges_first]}
+    budget_tokens: {int: [200, 3000], log: true}
+    compression: {choice: [none, extractive]}
+  generate:
+    prompt: {choice: [concise, thorough]}
+
+objective:
+  maximize: answer_correctness
+  constraints:
+    p95_latency_ms: "< 4000"
+    usd_per_1k_queries: "< 1.5"

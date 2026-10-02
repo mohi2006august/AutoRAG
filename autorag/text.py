@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import string
+from functools import lru_cache
 
 _TOKEN_RE = re.compile(r"\w+|[^\w\s]")
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -99,6 +100,7 @@ def count_tokens(text: str) -> int:
     return sum(1 for _ in _TOKEN_RE.finditer(text))
 
 
+@lru_cache(maxsize=1 << 16)
 def stem(word: str) -> str:
     """Plural-only stemmer: enough to match 'replicas' with 'replica'."""
     if len(word) > 4 and word.endswith("ies"):

@@ -12,6 +12,7 @@ Three families of embedder share one protocol:
 from __future__ import annotations
 
 import math
+import time
 import zlib
 from collections import Counter
 from collections.abc import Sequence
@@ -326,6 +327,20 @@ def embed_texts(inputs: EmbedInputs, params: EmbedParams) -> np.ndarray:
 STAGE: Stage[EmbedInputs, EmbedParams, np.ndarray] = Stage(
     name="embed", code_version=CODE_VERSION, fn=embed_texts
 )
-QUERY_STAGE: Stage[EmbedInputs, EmbedParams, np.ndarray] = Stage(
-    name="embed_query", code_version=CODE_VERSION, fn=embed_texts
+
+
+@dataclass(frozen=True)
+class QueryEmbedding:
+    vector: np.ndarray
+    latency_ms: float
+
+
+def embed_query(inputs: EmbedInputs, params: EmbedParams) -> QueryEmbedding:
+    started = time.perf_counter()
+    vector = inputs.embedder.encode(inputs.texts, "query")[0]
+    return QueryEmbedding(vector=vector, latency_ms=(time.perf_counter() - started) * 1000.0)
+
+
+QUERY_STAGE: Stage[EmbedInputs, EmbedParams, QueryEmbedding] = Stage(
+    name="embed_query", code_version=CODE_VERSION, fn=embed_query
 )

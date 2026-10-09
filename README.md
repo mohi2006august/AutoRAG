@@ -16,3 +16,4 @@ AutoRAG treats the RAG pipeline as a parameterised program and runs Bayesian/mul
 | [PRD.md](PRD.md) | Problem, users, requirements, metrics, roadmap |
 | [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) | Components, data flow, deployment, failure modes |
 | [TECHNICAL.md](TECHNICAL.md) | Stack, data models, APIs, algorithms, setup |
+
